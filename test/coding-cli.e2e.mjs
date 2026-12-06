@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { hookEvents, main, runsFromNpxCache } from '../dist/cli/index.js';
 
 const KEY = 'tk_live_0123456789abcdef0123456789abcdef';
@@ -393,7 +393,7 @@ function runBin(args, input, env) {
   await run(['coding', 'install', '--vendor', 'claude-code', '--key', KEY], home);
   await run(['coding', 'install', '--vendor', 'claude-code', '--scope', 'project'], home, project);
   const userSettings = join(home, '.claude', 'settings.json');
-  const projectSettings = join(project, '.claude', 'settings.json');
+  const projectSettings = join(project, '.claude', 'settings.local.json');
   const state = readJson(join(home, '.config', 'evalkit', 'state.json'));
   assert.deepStrictEqual(Object.keys(state.vendors['claude-code'].files).sort(), [userSettings, projectSettings].sort());
   await run(['coding', 'uninstall', '--vendor', 'claude-code'], home);
@@ -433,6 +433,152 @@ function runBin(args, input, env) {
     const code = await main(['coding', 'install', '--vendor', vendor, '--key', KEY, '--dry-run'], { out: (l) => out.push(l), err: (l) => err.push(l), home, binary: npxBinary });
     assert.strictEqual(code, 0, err.join('\n'));
     assert.strictEqual(err.some((l) => l.includes("npx's cache") && l.includes('npm install -g syntropylabs-evalkit')), warned, `${vendor}: ${err.join('\n')}`);
+    rmSync(home, { recursive: true, force: true });
+  }
+}
+
+// The subscription key never lands where a commit can take it, and every file that holds it is 0600.
+{
+  const { spawnSync } = await import('node:child_process');
+  const git = (cwd, ...args) => spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8' });
+  const hasGit = git(tmpdir(), '--version').status === 0;
+  const repo = () => {
+    const dir = tmpHome();
+    git(dir, 'init', '-q');
+    git(dir, 'config', 'user.email', 't@example.com');
+    git(dir, 'config', 'user.name', 't');
+    git(dir, 'config', 'core.excludesFile', '/dev/null');
+    return dir;
+  };
+  const mode = (path) => statSync(path).mode & 0o777;
+  const untracked = (dir) => git(dir, 'status', '--porcelain', '--untracked-files=all').stdout;
+
+  if (hasGit) {
+    // claude-code: project scope writes settings.local.json, git-ignored, 0600; the shared file is not created.
+    let home = tmpHome();
+    let project = repo();
+    let r = await run(['coding', 'install', '--vendor', 'claude-code', '--key', KEY, '--scope', 'project'], home, project);
+    assert.strictEqual(r.code, 0, r.err);
+    const local = join(project, '.claude', 'settings.local.json');
+    assert.ok(!existsSync(join(project, '.claude', 'settings.json')));
+    assert.strictEqual(readJson(local).env.OTEL_EXPORTER_OTLP_HEADERS, `Authorization=Bearer ${KEY}`);
+    assert.strictEqual(mode(local), 0o600);
+    assert.strictEqual(git(project, 'check-ignore', '-q', '.claude/settings.local.json').status, 0);
+    assert.ok(!untracked(project).includes('settings.local.json'), untracked(project));
+    assert.ok(r.out.includes(`key stored in ${local}`) && r.out.includes('.git/info/exclude') && r.out.includes('2.1.282'), r.out);
+    assert.ok(!r.out.includes(KEY));
+    rmSync(home, { recursive: true, force: true });
+    rmSync(project, { recursive: true, force: true });
+
+    // A key file the repository already ignores is left to its rules.
+    home = tmpHome();
+    project = repo();
+    writeFileSync(join(project, '.gitignore'), '.claude/settings.local.json\n');
+    r = await run(['coding', 'install', '--vendor', 'claude-code', '--key', KEY, '--scope', 'project'], home, project);
+    assert.strictEqual(r.code, 0, r.err);
+    assert.ok(!readFileSync(join(project, '.git', 'info', 'exclude'), 'utf8').includes('evalkit'));
+    assert.ok(r.out.includes('git already ignores it'), r.out);
+    rmSync(home, { recursive: true, force: true });
+    rmSync(project, { recursive: true, force: true });
+
+    // A tracked key file is refused and left as it was.
+    home = tmpHome();
+    project = repo();
+    mkdirSync(join(project, '.claude'));
+    writeFileSync(join(project, '.claude', 'settings.local.json'), '{"model": "opus"}\n');
+    git(project, 'add', '-f', '.claude/settings.local.json');
+    git(project, 'commit', '-q', '-m', 'local settings');
+    r = await run(['coding', 'install', '--vendor', 'claude-code', '--key', KEY, '--scope', 'project'], home, project);
+    assert.strictEqual(r.code, 1, r.out);
+    assert.ok(r.err.includes('git tracks'), r.err);
+    assert.strictEqual(readFileSync(join(project, '.claude', 'settings.local.json'), 'utf8'), '{"model": "opus"}\n');
+    assert.ok(!existsSync(join(home, '.config', 'evalkit', 'config.env')));
+    rmSync(home, { recursive: true, force: true });
+    rmSync(project, { recursive: true, force: true });
+
+    // A reinstall moves the key out of a shared settings file an earlier install wrote.
+    home = tmpHome();
+    project = repo();
+    const shared = join(project, '.claude', 'settings.json');
+    mkdirSync(join(project, '.claude'));
+    writeFileSync(shared, JSON.stringify({ permissions: { allow: ['Bash(npm test)'] } }));
+    await run(['coding', 'install', '--vendor', 'claude-code', '--key', KEY], home, project);
+    const userSettings = join(home, '.claude', 'settings.json');
+    const statePath = join(home, '.config', 'evalkit', 'state.json');
+    const earlier = readJson(statePath);
+    const userInfo = earlier.vendors['claude-code'].files[userSettings];
+    const sharedData = { ...readJson(shared), ...readJson(userSettings) };
+    writeFileSync(shared, JSON.stringify(sharedData));
+    earlier.vendors['claude-code'] = { scope: 'project', files: { [shared]: userInfo }, capture: 'minimal', traces: true };
+    writeFileSync(statePath, JSON.stringify(earlier));
+    rmSync(userSettings);
+    assert.ok(readFileSync(shared, 'utf8').includes(KEY));
+    r = await run(['coding', 'install', '--vendor', 'claude-code', '--scope', 'project'], home, project);
+    assert.strictEqual(r.code, 0, r.err);
+    assert.deepStrictEqual(readJson(shared), { permissions: { allow: ['Bash(npm test)'] } });
+    assert.ok(r.out.includes('rotate'), r.out);
+    assert.deepStrictEqual(Object.keys(readJson(statePath).vendors['claude-code'].files), [join(project, '.claude', 'settings.local.json')]);
+    rmSync(home, { recursive: true, force: true });
+    rmSync(project, { recursive: true, force: true });
+
+    // codex has no project install: [otel] is ignored there and carries the key.
+    home = tmpHome();
+    project = repo();
+    r = await run(['coding', 'install', '--vendor', 'codex', '--key', KEY, '--scope', 'project'], home, project);
+    assert.strictEqual(r.code, 1, r.out);
+    assert.ok(r.err.includes('--scope user'), r.err);
+    assert.ok(!existsSync(join(project, '.codex')));
+    rmSync(home, { recursive: true, force: true });
+    rmSync(project, { recursive: true, force: true });
+
+    // gemini-cli: the project .env with the key is 0600 and git-ignored.
+    home = tmpHome();
+    project = repo();
+    r = await run(['coding', 'install', '--vendor', 'gemini-cli', '--key', KEY, '--scope', 'project'], home, project);
+    assert.strictEqual(r.code, 0, r.err);
+    const geminiEnv = join(project, '.gemini', '.env');
+    assert.ok(readFileSync(geminiEnv, 'utf8').includes(KEY));
+    assert.strictEqual(mode(geminiEnv), 0o600);
+    assert.ok(!untracked(project).includes('.gemini/.env'), untracked(project));
+    assert.ok(r.out.includes(`key stored in ${geminiEnv}`), r.out);
+    rmSync(home, { recursive: true, force: true });
+    rmSync(project, { recursive: true, force: true });
+  } else {
+    console.log('coding-cli.e2e: git not found, the repository checks are skipped');
+  }
+
+  // A world-readable settings file that receives the key ends up 0600, and the install says so.
+  for (const [vendor, relative, body] of [
+    ['claude-code', '.claude/settings.json', '{"theme": "dark"}\n'],
+    ['codex', '.codex/config.toml', 'model = "gpt-5"\n'],
+    ['gemini-cli', '.gemini/.env', 'GEMINI_API_KEY=abc\n'],
+  ]) {
+    const home = tmpHome();
+    const path = join(home, relative);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, body);
+    chmodSync(path, 0o644);
+    const r = await run(['coding', 'install', '--vendor', vendor, '--key', KEY], home);
+    assert.strictEqual(r.code, 0, r.err);
+    assert.strictEqual(mode(path), 0o600, `${vendor} ${relative}`);
+    assert.ok(r.out.includes(`key stored in ${path} (mode 0600, was 0644)`), r.out);
+    rmSync(home, { recursive: true, force: true });
+  }
+
+  // A new settings file is created 0600 too, and config.env is replaced, never rewritten in place.
+  {
+    const home = tmpHome();
+    const cfg = join(home, '.config', 'evalkit', 'config.env');
+    mkdirSync(dirname(cfg), { recursive: true });
+    writeFileSync(cfg, 'EVALKIT_API_KEY=old\n');
+    chmodSync(cfg, 0o644);
+    const r = await run(['coding', 'install', '--vendor', 'claude-code', '--key', KEY], home);
+    assert.strictEqual(r.code, 0, r.err);
+    assert.strictEqual(mode(join(home, '.claude', 'settings.json')), 0o600);
+    assert.strictEqual(mode(cfg), 0o600);
+    assert.ok(r.out.includes(`key stored in ${cfg} (mode 0600)`), r.out);
+    const dry = await run(['coding', 'install', '--vendor', 'cursor', '--key', KEY, '--dry-run'], tmpHome());
+    assert.ok(dry.out.includes('key would be stored in') && dry.out.includes('config.env (mode 0600)'), dry.out);
     rmSync(home, { recursive: true, force: true });
   }
 }
