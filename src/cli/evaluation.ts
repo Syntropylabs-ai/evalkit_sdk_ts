@@ -25,6 +25,7 @@ const SPEC_KEYS = new Set([
   "autoBaseline",
   "batchSize",
   "timeoutMs",
+  "revision",
 ]);
 
 export type Verdict = "passed" | "failed" | "undecided";

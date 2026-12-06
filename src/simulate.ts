@@ -202,8 +202,10 @@ function scoreScenario(
   const requiredTerms = Array.from(
     new Set<string>([...(scenario.constraints?.required_terms ?? []), ...(scenario.target_keywords ?? [])]),
   );
-  const constraints: { requiredTerms?: string[]; hasCitations?: boolean } = {};
+  const forbiddenTerms: string[] = scenario.constraints?.forbidden_terms ?? scenario.constraints?.forbiddenTerms ?? [];
+  const constraints: { requiredTerms?: string[]; forbiddenTerms?: string[]; hasCitations?: boolean } = {};
   if (requiredTerms.length) constraints.requiredTerms = requiredTerms;
+  if (forbiddenTerms.length) constraints.forbiddenTerms = forbiddenTerms;
   if (scenario.constraints?.has_citations !== undefined) constraints.hasCitations = scenario.constraints.has_citations;
   try {
     const r = evaluate({

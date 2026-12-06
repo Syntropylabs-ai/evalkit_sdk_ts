@@ -111,6 +111,54 @@ export interface EvalOptions {
   batchSize?: number;
   timeoutMs?: number;
   apiUrl?: string;
+  /**
+   * The commit and pull request this run gates. The server never picks a run of the same commit or
+   * pull request as the automatic baseline. Left out, it is read from the CI's variables
+   * (GITHUB_SHA and GITHUB_REF on GitHub Actions, CI_COMMIT_SHA and CI_MERGE_REQUEST_IID on GitLab);
+   * `{}` sends none.
+   */
+  revision?: EvalRevision;
+}
+
+export interface EvalRevision {
+  commit?: string;
+  pullRequest?: string;
+}
+
+const REVISION_KEYS = ["commit", "pullRequest"] as const;
+const GITHUB_PULL_REF = /^refs\/pull\/(\d+)\//;
+
+/**
+ * The commit and the pull request this CI job runs on, from the CI's own variables: GitHub
+ * Actions gives GITHUB_SHA and, on a pull request, GITHUB_REF=refs/pull/<n>/merge; GitLab gives
+ * CI_COMMIT_SHA and, in a merge request pipeline, CI_MERGE_REQUEST_IID.
+ */
+export function ciRevision(env: Record<string, string | undefined> = typeof process !== "undefined" ? process.env : {}): EvalRevision {
+  const revision: EvalRevision = {};
+  const commit = env.GITHUB_SHA || env.CI_COMMIT_SHA;
+  if (commit) revision.commit = commit;
+  const pull = GITHUB_PULL_REF.exec(env.GITHUB_REF ?? "")?.[1] || env.CI_MERGE_REQUEST_IID;
+  if (pull) revision.pullRequest = pull;
+  return revision;
+}
+
+function runRevision(value: unknown): EvalRevision {
+  if (value === undefined || value === null) return ciRevision();
+  if (typeof value !== "object" || Array.isArray(value)) {
+    throw new TypeError("revision must be an object such as { commit: '<sha>', pullRequest: '42' }");
+  }
+  const unknown = Object.keys(value).filter((key) => !(REVISION_KEYS as readonly string[]).includes(key));
+  if (unknown.length) throw new Error(`revision takes commit and pullRequest, not ${unknown.map((k) => `'${k}'`).join(", ")}`);
+  const out: EvalRevision = {};
+  for (const key of REVISION_KEYS) {
+    const item = (value as Record<string, unknown>)[key];
+    if (item === undefined || item === null) continue;
+    if (typeof item !== "string" || !item || item.length > 200) {
+      throw new Error(`revision.${key} must be a non-empty string of at most 200 characters`);
+    }
+    out[key] = item;
+  }
+  return out;
 }
 
 export interface EvalRowResult {
@@ -376,7 +424,13 @@ class RunSpec {
     private readonly opts: EvalOptions,
     readonly ruleIds: string[],
     readonly collectionIds: string[],
+    private readonly revision: EvalRevision = {},
   ) {}
+
+  private withRevision(body: Record<string, unknown>): Record<string, unknown> {
+    if (Object.keys(this.revision).length) body.revision = { ...this.revision };
+    return body;
+  }
 
   get name(): string {
     return this.opts.name;
@@ -400,7 +454,7 @@ class RunSpec {
     Object.assign(body, this.judgeAndHyperparameters());
     if (this.opts.baselineJobId !== undefined) body.baselineJobId = this.opts.baselineJobId;
     if (this.opts.autoBaseline !== undefined) body.autoBaseline = this.opts.autoBaseline;
-    return body;
+    return this.withRevision(body);
   }
 
   completeBody(): Record<string, unknown> {
@@ -413,7 +467,7 @@ class RunSpec {
     if (single && this.opts.baselineJobId !== undefined) body.baselineJobId = this.opts.baselineJobId;
     if (single && this.opts.gate !== undefined) body.gate = { ...this.opts.gate };
     if (single && this.opts.autoBaseline !== undefined) body.autoBaseline = this.opts.autoBaseline;
-    return body;
+    return this.withRevision(body);
   }
 }
 
@@ -687,6 +741,7 @@ export async function Eval(client: EvalKitClient, opts: EvalOptions): Promise<Ev
   if (typeof fetch === "undefined") throw new Error("[evalkit] global fetch is required (Node 18+)");
   const batchSize = opts.batchSize ?? MAX_ROWS_PER_BATCH;
   if (batchSize < 1) throw new Error("batchSize must be at least 1");
+  const revision = runRevision(opts.revision);
 
   const { ruleIds, local } = splitEvaluators(opts.evaluators ?? []);
   const collectionIds = collectionIdsOf(opts.collections ?? []);
@@ -696,7 +751,7 @@ export async function Eval(client: EvalKitClient, opts: EvalOptions): Promise<Ev
   const { source, outputs } = buildRows(opts.data, opts.task);
   const { localScores, localEntries } = runLocal(local, source, outputs);
 
-  const spec = new RunSpec(opts, ruleIds, collectionIds);
+  const spec = new RunSpec(opts, ruleIds, collectionIds, revision);
   const rows = new RunRows(source, outputs, localScores, localEntries, Math.min(batchSize, MAX_ROWS_PER_BATCH));
 
   const base = (opts.apiUrl ?? process.env.EVALKIT_API_URL ?? client.options.apiUrl).replace(/\/$/, "");

@@ -2,7 +2,7 @@ import { ConfigStore, maskKey, type DoctorRecord, type SharedConfig, type Vendor
 import * as doctorRun from "./doctor.js";
 import { MalformedFile } from "./files.js";
 import { runHook } from "./hook.js";
-import { ClaudeCodeInstaller, VENDORS, installerFor, type InstallOptions, type VendorStatus } from "./vendors.js";
+import { ClaudeCodeInstaller, KEY_FILE_MODE, VENDORS, installerFor, type Change, type InstallOptions, type VendorStatus } from "./vendors.js";
 import { gateEval, runEval, type EvalFlags, type SdkModule } from "./evaluation.js";
 
 export { shellWord } from "./vendors.js";
@@ -157,6 +157,8 @@ async function install(flags: Parsed["flags"], io: CliIo, store: ConfigStore): P
   }
   const prefix = opts.dryRun ? "would write" : "wrote";
   for (const change of result.changes) io.out(`${prefix} ${change.path}: ${change.summary}`);
+  for (const line of keyLines(result.changes, store, opts.dryRun)) io.out(line);
+  for (const change of result.changes) for (const note of change.notes ?? []) io.out(`note: ${note}`);
   if (!opts.dryRun) {
     store.save(cfg);
     saved.vendors[vendor] = result.state;
@@ -164,6 +166,25 @@ async function install(flags: Parsed["flags"], io: CliIo, store: ConfigStore): P
     io.out(`${vendor} connected to ${cfg.endpoint} (key ${maskKey(cfg.key)})`);
   }
   return 0;
+}
+
+/**
+ * Says where the subscription key went: every file that holds it is mode 0600, and a file that was
+ * readable by others before the install says so.
+ */
+function keyLines(changes: Change[], store: ConfigStore, dryRun: boolean): string[] {
+  const stored = dryRun ? "key would be stored in" : "key stored in";
+  const octal = (mode: number) => mode.toString(8).padStart(4, "0");
+  const lines: string[] = [];
+  for (const change of changes) {
+    if (!change.holdsKey) continue;
+    let detail = `mode ${octal(KEY_FILE_MODE)}`;
+    if (change.modeBefore !== undefined && change.modeBefore !== KEY_FILE_MODE) detail += `, was ${octal(change.modeBefore)}`;
+    if (change.gitNote) detail += `; ${change.gitNote}`;
+    lines.push(`${stored} ${change.path} (${detail})`);
+  }
+  lines.push(`${stored} ${store.configPath} (mode ${octal(KEY_FILE_MODE)}), which the hooks read`);
+  return lines;
 }
 
 function uninstall(flags: Parsed["flags"], io: CliIo, store: ConfigStore): number {
