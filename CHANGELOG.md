@@ -25,6 +25,12 @@
   check. Both were dropped, so a scenario whose only constraint is a forbidden term scored 1 whatever the
   bot said, a bot that printed its instructions included. A scenario is scored on every turn's reply, so a
   term said in any turn counts.
+- A retried pull request is compared with main's run, not with its own earlier failing run. `Eval()` sends
+  `revision`, the commit and pull request it runs on, read from the CI (`GITHUB_SHA` and
+  `GITHUB_REF=refs/pull/<n>/merge`; GitLab's `CI_COMMIT_SHA` and `CI_MERGE_REQUEST_IID`), and the server
+  leaves runs of the same commit or pull request, and runs whose gate failed, out of its automatic
+  baseline. `revision` sets it by hand and `revision: {}` sends none; `eval.json` takes `revision` too. A
+  server older than the field ignores it.
 
 ## 0.3.8 — 2026-11-21
 

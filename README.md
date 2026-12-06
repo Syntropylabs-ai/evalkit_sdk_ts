@@ -459,6 +459,8 @@ A scorer returns one of these, and anything else throws:
 
 The other options are `judgeModelConfigId`, `timeoutMs` (600 s per request by default) and `apiUrl`.
 
+Without `baselineJobId`, the server picks the baseline itself: the newest official run on the same rows, else the newest completed run on them. It never picks a run whose gate failed, nor a run of the same commit or pull request as this one. `Eval()` sends that as `revision`, read from the CI: `GITHUB_SHA` and, on a pull request, the number in `GITHUB_REF` (`refs/pull/<n>/merge`) on GitHub Actions; `CI_COMMIT_SHA` and `CI_MERGE_REQUEST_IID` on GitLab. Pass `revision: { commit: "<sha>", pullRequest: "42" }` to set it yourself, or `revision: {}` to send none. A retried pull request is then compared with main's run, not with its own earlier one. A server older than this field ignores it.
+
 A deployment older than the append endpoints answers 404 on `POST /evaluation-runs/{runId}/rows`. The SDK then falls back to the earlier single-call behavior: one job per batch (`result.jobIds`), aggregates rolled up on the client, and `gateResult` and `comparison` set to `null` when there is more than one batch. The fallback is detected once per client, not once per batch. A 400 or 404 from `POST /evaluation-runs` itself, such as a validation error or an evaluator id that does not exist, is thrown as `Eval failed <status>: <the server's reason>` and is never mistaken for an old server. A run with `collections` never falls back, because the old endpoint cannot carry them.
 
 ### CI: `evalkit eval`
@@ -479,7 +481,7 @@ npx -y -p syntropylabs-evalkit evalkit eval gate <runId>              # re-read 
 | `2` | Undecided: `gate.passed === null`, or the run had no gate. Pass `--allow-undecided` to exit `0` instead |
 | `3` | The run could not be created or read (bad config, HTTP error, no key) |
 
-`eval.json` holds the `Eval()` options under their TypeScript names (`name`, `evaluators`, `collections`, `gate`, `judgeModel`, `baselineJobId`, `autoBaseline`, `hyperparameters`, `batchSize` and `timeoutMs`). It also holds either inline `data` or a `dataFile`, which is a `.json` array or a `.jsonl` file of rows, resolved relative to the config. The rows already contain their outputs:
+`eval.json` holds the `Eval()` options under their TypeScript names (`name`, `evaluators`, `collections`, `gate`, `judgeModel`, `baselineJobId`, `autoBaseline`, `hyperparameters`, `batchSize`, `timeoutMs` and `revision`). It also holds either inline `data` or a `dataFile`, which is a `.json` array or a `.jsonl` file of rows, resolved relative to the config. The rows already contain their outputs:
 
 ```json
 {
