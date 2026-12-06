@@ -1,7 +1,7 @@
 {
   "name": "syntropylabs-evalkit",
-  "version": "0.3.8",
-  "description": "EvalKit TypeScript SDK \u2014 OpenTelemetry-based LLM observability and tracing",
+  "version": "0.3.9",
+  "description": "EvalKit TypeScript SDK for LLM tracing, agent simulation and evaluation, built on OpenTelemetry",
   "license": "Apache-2.0",
   "author": "Syntropy Labs",
   "homepage": "https://syntropylabs.ai",
@@ -22,7 +22,10 @@
     "openai",
     "anthropic",
     "ai",
-    "agents"
+    "agents",
+    "simulation",
+    "llm-as-judge",
+    "claude-code"
   ],
   "main": "./dist/index.js",
   "module": "./dist/index.mjs",

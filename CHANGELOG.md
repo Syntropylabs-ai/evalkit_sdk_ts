@@ -1,6 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.3.9 — unreleased (set the date at publish)
+
+A coding agent installed for one project keeps the subscription key out of the repository, and every file
+that holds the key is readable by its owner only. A scenario's forbidden terms count in its score, and a
+retried pull request is compared with main's run, not with its own earlier one.
+
+### Changed
+- The package's npm description names tracing, agent simulation and evaluation; `simulation`,
+  `llm-as-judge` and `claude-code` join its keywords.
 
 ### Security
 - `evalkit coding install --scope project` keeps the subscription key out of the repository. Claude Code's
