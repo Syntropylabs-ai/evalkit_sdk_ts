@@ -312,6 +312,8 @@ const { scores } = evaluate({
 // → { tool_trajectory: 1, tool_f1: 1, tool_correctness: 1, response_match: 1, constraint_compliance: 1 }
 ```
 
+`constraint_compliance` makes one check of each of `requiredTerms`, `forbiddenTerms`, `hasCitations` and `slideCount` you set. The `forbiddenTerms` check fails when the output contains any of them, case-insensitively. `simulateUser()` passes a scenario's `required_terms` and `forbidden_terms` to it, scored on every turn's reply.
+
 ## Evaluation runs
 
 An evaluation run sends a dataset of rows through server-side evaluators and reads back the pass rate, the per-row scores, a gate verdict and a comparison against a baseline run.

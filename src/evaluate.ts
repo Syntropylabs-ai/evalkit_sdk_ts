@@ -29,6 +29,9 @@ export interface OfflineEvalInput {
 
     requiredTerms?: string[];
 
+    /** Terms the output must not contain, case-insensitively: one check, failed by any of them. */
+    forbiddenTerms?: string[];
+
     hasCitations?: boolean;
   };
 
@@ -123,6 +126,13 @@ function scoreConstraintCompliance(
     const allPresent = constraints.requiredTerms.every(t => lower.includes(t.toLowerCase()));
     checks['requiredTerms'] = allPresent;
     results.push(allPresent);
+  }
+
+  if (constraints.forbiddenTerms !== undefined && constraints.forbiddenTerms.length > 0) {
+    const lower = output.toLowerCase();
+    const nonePresent = !constraints.forbiddenTerms.some(t => lower.includes(t.toLowerCase()));
+    checks['forbiddenTerms'] = nonePresent;
+    results.push(nonePresent);
   }
 
   if (constraints.hasCitations !== undefined) {

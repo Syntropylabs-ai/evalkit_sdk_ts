@@ -19,6 +19,13 @@
   prints where the key went: one `key stored in <file> (mode 0600)` line per file, with the mode it had
   before when it tightened one.
 
+### Fixed
+- `evaluate()` checks `forbiddenTerms` in `constraint_compliance`, and `simulateUser()` passes a
+  scenario's `forbidden_terms` to it: an output that contains any of them, case-insensitively, fails that
+  check. Both were dropped, so a scenario whose only constraint is a forbidden term scored 1 whatever the
+  bot said, a bot that printed its instructions included. A scenario is scored on every turn's reply, so a
+  term said in any turn counts.
+
 ## 0.3.8 — 2026-11-21
 
 ### Security
