@@ -1,14 +1,15 @@
-// The README's commands are copied into CI files as they are. On npm, `evalkit` alone is an unrelated
-// package, so a bare `npx evalkit` in a repository that does not depend on this SDK fetches and runs it
-// with the key in its environment: every npx command names the package.
+// The commands in the README and docs/ are copied into CI files as they are. On npm, `evalkit` alone is an
+// unrelated package, so a bare `npx evalkit` in a repository that does not depend on this SDK fetches and runs
+// it with the key in its environment: every npx command names the package.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const docs = readdirSync(join(root, 'docs')).filter((name) => name.endsWith('.md')).map((name) => `docs/${name}`);
 let checked = 0;
-for (const name of ['README.md', 'INTEGRATION.md']) {
+for (const name of ['README.md', 'INTEGRATION.md', ...docs]) {
   const lines = readFileSync(join(root, name), 'utf8').split('\n');
   let inCode = false;
   lines.forEach((line, i) => {
@@ -24,5 +25,5 @@ for (const name of ['README.md', 'INTEGRATION.md']) {
     }
   });
 }
-assert.ok(checked > 0, 'the README names no npx command at all');
+assert.ok(checked > 0, 'neither the README, INTEGRATION.md nor docs/ names an npx command');
 console.log(`PASS readme-commands: ${checked} npx command(s) name the package`);
