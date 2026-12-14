@@ -1,7 +1,19 @@
-import { existsSync, readFileSync, readdirSync, rmdirSync, unlinkSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, realpathSync, rmdirSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { SharedConfig, VendorRecord } from "./config.js";
-import { deleteNested, getNested, hasTomlTableOutside, readJson, replaceMarkerBlock, setNested, writeAtomic, writeJson, type JsonObject } from "./files.js";
+import {
+  deleteNested,
+  fileMode,
+  getNested,
+  hasTomlTableOutside,
+  keepOutOfGit,
+  readJson,
+  replaceMarkerBlock,
+  setNested,
+  writeAtomic,
+  writeJson,
+  type JsonObject,
+} from "./files.js";
 import { PLUGIN_FILE_NAME, OPENCODE_PLUGIN_SOURCE } from "../opencode/plugin.js";
 import { events as hookEventsFor } from "./turns.js";
 
@@ -12,6 +24,7 @@ const TOML_BEGIN = "# evalkit-managed-begin";
 const TOML_END = "# evalkit-managed-end";
 const ENV_BEGIN = "# evalkit-begin";
 const ENV_END = "# evalkit-end";
+export const KEY_FILE_MODE = 0o600;
 
 export interface InstallOptions {
   scope: "user" | "project";
@@ -25,6 +38,13 @@ export interface InstallOptions {
 export interface Change {
   path: string;
   summary: string;
+  /** Set on a file the subscription key is written into. */
+  holdsKey?: boolean;
+  /** Its mode before the write. */
+  modeBefore?: number;
+  /** What was done to keep it out of git (project scope only). */
+  gitNote?: string;
+  notes?: string[];
 }
 
 export interface VendorInstaller {
@@ -70,6 +90,24 @@ function ownedHook(marker: string, hook: unknown): boolean {
   return Boolean(hook) && typeof hook === "object" && String((hook as JsonObject).command ?? "").includes(marker);
 }
 
+/**
+ * Runs before a file receives the key: a project install puts it inside a repository, so git must
+ * ignore it (keepOutOfGit refuses a tracked file). Returns the mode before the write and the git
+ * note for the install output.
+ */
+function guardKeyFile(path: string, opts: InstallOptions): { modeBefore?: number; gitNote?: string } {
+  const gitNote = opts.scope === "project" ? keepOutOfGit(path, opts.dryRun) : undefined;
+  return { modeBefore: fileMode(path), gitNote };
+}
+
+function samePath(left: string, right: string): boolean {
+  try {
+    return realpathSync(left) === realpathSync(right);
+  } catch {
+    return left === right;
+  }
+}
+
 function carryFiles(existing: VendorRecord | undefined, written: VendorRecord["files"]): VendorRecord["files"] {
   return { ...(existing?.files ?? {}), ...written };
 }
@@ -79,6 +117,7 @@ abstract class JsonKeysInstaller implements VendorInstaller {
   protected abstract readonly toolDir: string;
   protected abstract prefix(): string[];
   protected abstract keys(cfg: SharedConfig, opts: InstallOptions): Record<string, unknown>;
+  protected readonly holdsKey: boolean = false;
 
   constructor(protected readonly home: string) {}
 
@@ -97,6 +136,7 @@ abstract class JsonKeysInstaller implements VendorInstaller {
   install(cfg: SharedConfig, opts: InstallOptions, existing?: VendorRecord): { state: VendorRecord; changes: Change[] } {
     const path = this.target(opts);
     const data = readJson(path);
+    const guard = this.holdsKey ? guardKeyFile(path, opts) : {};
     const desired = this.keys(cfg, opts);
     const remembered = (existing?.files[path] ?? {}) as { keys?: string[]; previous?: Record<string, unknown> };
     const owned = new Set(remembered.keys ?? []);
@@ -116,21 +156,26 @@ abstract class JsonKeysInstaller implements VendorInstaller {
     const keys = Object.keys(desired).sort();
     const info: JsonObject = { keys, previous, prefix: this.prefix() };
     const summary = [`set ${Object.keys(desired).length} keys under ${this.prefix().join(".")}`, ...this.mergeExtra(data, opts, info)];
-    if (!opts.dryRun) writeJson(path, data);
-    return { state: vendorState(opts, carryFiles(existing, { [path]: info })), changes: [{ path, summary: summary.join("; ") }] };
+    if (!opts.dryRun) writeJson(path, data, this.holdsKey ? KEY_FILE_MODE : undefined);
+    const change: Change = { path, summary: summary.join("; "), ...(this.holdsKey ? { holdsKey: true, ...guard } : {}) };
+    return { state: vendorState(opts, carryFiles(existing, { [path]: info })), changes: [change] };
+  }
+
+  protected removeOwned(path: string, info: Record<string, unknown>, dryRun: boolean): string[] {
+    const data = readJson(path);
+    const prefix = (info.prefix as string[] | undefined) ?? this.prefix();
+    for (const key of (info.keys as string[]) ?? []) deleteNested(data, [...prefix, key]);
+    for (const [key, old] of Object.entries((info.previous as Record<string, unknown>) ?? {})) setNested(data, [...prefix, key], old);
+    const summary = [`removed ${((info.keys as string[]) ?? []).length} keys`, ...this.restoreExtra(data, info as JsonObject)];
+    if (!dryRun) writeJson(path, data);
+    return summary;
   }
 
   uninstall(state: VendorRecord, dryRun: boolean): Change[] {
     const changes: Change[] = [];
     for (const [path, info] of Object.entries(state.files)) {
       if (!("keys" in info) || !existsSync(path)) continue;
-      const data = readJson(path);
-      const prefix = (info.prefix as string[] | undefined) ?? this.prefix();
-      for (const key of (info.keys as string[]) ?? []) deleteNested(data, [...prefix, key]);
-      for (const [key, old] of Object.entries((info.previous as Record<string, unknown>) ?? {})) setNested(data, [...prefix, key], old);
-      const summary = [`removed ${((info.keys as string[]) ?? []).length} keys`, ...this.restoreExtra(data, info as JsonObject)];
-      if (!dryRun) writeJson(path, data);
-      changes.push({ path, summary: summary.join("; ") });
+      changes.push({ path, summary: this.removeOwned(path, info, dryRun).join("; ") });
     }
     return changes;
   }
@@ -146,9 +191,41 @@ const CLAUDE_HOOK_TIMEOUT_S = 5;
 export class ClaudeCodeInstaller extends JsonKeysInstaller {
   readonly name = "claude-code" as const;
   protected readonly toolDir = ".claude";
+  protected override readonly holdsKey = true;
 
   constructor(home: string, private readonly binary: string) {
     super(home);
+  }
+
+  /**
+   * A repository's .claude/settings.json is the file teams commit; settings.local.json is the
+   * per-developer file Claude Code applies over it and keeps out of git.
+   */
+  protected override target(opts: InstallOptions): string {
+    return opts.scope === "project" ? join(opts.cwd, this.toolDir, "settings.local.json") : join(this.home, this.toolDir, "settings.json");
+  }
+
+  override install(cfg: SharedConfig, opts: InstallOptions, existing?: VendorRecord): { state: VendorRecord; changes: Change[] } {
+    const result = super.install(cfg, opts, existing);
+    if (opts.scope !== "project") return result;
+    result.changes[0].notes = [
+      "Claude Code 2.1.282 and later ignore the telemetry variables (CLAUDE_CODE_ENABLE_TELEMETRY, OTEL_*) in a project's settings files, " +
+        "local ones included, so this install sends its spans and events only from older versions; the agent hooks run on every version. " +
+        "Install with --scope user to trace every session",
+    ];
+    const shared = join(opts.cwd, this.toolDir, "settings.json");
+    const info = existing?.files[shared];
+    if (!info || !Array.isArray(info.keys) || !info.keys.length || samePath(shared, join(this.home, this.toolDir, "settings.json"))) return result;
+    if (existsSync(shared)) {
+      const summary = this.removeOwned(shared, info, opts.dryRun);
+      result.changes.push({
+        path: shared,
+        summary: `${summary.join("; ")} that an earlier project install wrote there`,
+        notes: [`${shared} held the subscription key; if it was ever committed or shared, rotate the key`],
+      });
+    }
+    result.state.files = Object.fromEntries(Object.entries(result.state.files).filter(([path]) => path !== shared));
+    return result;
   }
 
   protected prefix(): string[] {
@@ -275,12 +352,13 @@ export class GeminiCliInstaller extends JsonKeysInstaller {
   }
 
   install(cfg: SharedConfig, opts: InstallOptions, existing?: VendorRecord) {
+    const envPath = join(dirname(this.target(opts)), ".env");
+    const guard = guardKeyFile(envPath, opts);
     const result = super.install(cfg, opts, existing);
-    const envPath = join(this.target(opts), "..", ".env");
     const text = existsSync(envPath) ? readFileSync(envPath, "utf8") : "";
-    if (!opts.dryRun) writeAtomic(envPath, replaceMarkerBlock(text, ENV_BEGIN, ENV_END, `OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer ${cfg.key}`), 0o600);
+    if (!opts.dryRun) writeAtomic(envPath, replaceMarkerBlock(text, ENV_BEGIN, ENV_END, `OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer ${cfg.key}`), KEY_FILE_MODE);
     result.state.files = carryFiles(existing, { ...result.state.files, [envPath]: { block: [ENV_BEGIN, ENV_END] } });
-    result.changes.push({ path: envPath, summary: "wrote OTEL_EXPORTER_OTLP_HEADERS between evalkit markers" });
+    result.changes.push({ path: envPath, summary: "wrote OTEL_EXPORTER_OTLP_HEADERS between evalkit markers", holdsKey: true, ...guard });
     return result;
   }
 
@@ -321,10 +399,23 @@ export class CodexInstaller implements VendorInstaller {
 
   install(cfg: SharedConfig, opts: InstallOptions, existing?: VendorRecord) {
     const path = this.target(opts);
+    if (opts.scope === "project") {
+      // Codex ignores [otel] in a project's .codex/config.toml, and the block carries the key, so a
+      // project install could only put the key in a file teams commit and send nothing.
+      const leftover = existing?.files[path]
+        ? `; the block an earlier project install wrote to ${path} holds the key: \`evalkit coding uninstall --vendor codex\` removes it`
+        : "";
+      throw new Error(
+        "codex reads [otel] only from ~/.codex/config.toml and ignores it in a project's .codex/config.toml, " +
+          `and that block carries the subscription key; install codex with --scope user${leftover}`,
+      );
+    }
     const text = existsSync(path) ? readFileSync(path, "utf8") : "";
     if (hasTomlTableOutside(text, "otel", TOML_BEGIN, TOML_END)) throw new Error(`${path} already has an [otel] table outside the evalkit markers; remove or move it first`);
-    if (!opts.dryRun) writeAtomic(path, replaceMarkerBlock(text, TOML_BEGIN, TOML_END, this.block(cfg, opts)), 0o600);
-    return { state: vendorState(opts, carryFiles(existing, { [path]: { block: [TOML_BEGIN, TOML_END] } })), changes: [{ path, summary: "wrote [otel] block between evalkit markers" }] };
+    const modeBefore = fileMode(path);
+    if (!opts.dryRun) writeAtomic(path, replaceMarkerBlock(text, TOML_BEGIN, TOML_END, this.block(cfg, opts)), KEY_FILE_MODE);
+    const change: Change = { path, summary: "wrote [otel] block between evalkit markers", holdsKey: true, modeBefore };
+    return { state: vendorState(opts, carryFiles(existing, { [path]: { block: [TOML_BEGIN, TOML_END] } })), changes: [change] };
   }
 
   uninstall(state: VendorRecord, dryRun: boolean): Change[] {

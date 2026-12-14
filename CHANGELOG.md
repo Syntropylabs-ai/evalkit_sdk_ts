@@ -1,5 +1,45 @@
 # Changelog
 
+## 0.3.9 — unreleased (set the date at publish)
+
+A coding agent installed for one project keeps the subscription key out of the repository, and every file
+that holds the key is readable by its owner only. A scenario's forbidden terms count in its score, and a
+retried pull request is compared with main's run, not with its own earlier one.
+
+### Changed
+- The package's npm description names tracing, agent simulation and evaluation; `simulation`,
+  `llm-as-judge` and `claude-code` join its keywords.
+
+### Security
+- `evalkit coding install --scope project` keeps the subscription key out of the repository. Claude Code's
+  key goes into `.claude/settings.local.json`, the per-developer file Claude Code applies over the shared
+  `.claude/settings.json` and keeps out of git, never into the shared file teams commit; Gemini CLI's stays
+  in `.gemini/.env`. Inside a git repository, the install refuses a key file git already tracks and adds
+  one git does not ignore yet to the repository's own `.git/info/exclude`. A reinstall takes the key back
+  out of a shared `.claude/settings.json` an earlier version wrote, and says to rotate the key if that file
+  was ever committed. Codex has no project install: it ignores `[otel]` in a project's
+  `.codex/config.toml`, so the block only put the key in a file teams commit. Claude Code 2.1.282 and
+  later ignore the telemetry variables in project settings files, local ones included, and a project
+  install says it then adds the agent hooks only.
+- Every file `install` writes the key into ends up mode 0600. A new `~/.claude/settings.json` was created
+  0644, and an existing one kept its mode, so the key was readable by every user of the machine.
+  `config.env` and `state.json` are replaced atomically at 0600 instead of being written in place. `install`
+  prints where the key went: one `key stored in <file> (mode 0600)` line per file, with the mode it had
+  before when it tightened one.
+
+### Fixed
+- `evaluate()` checks `forbiddenTerms` in `constraint_compliance`, and `simulateUser()` passes a
+  scenario's `forbidden_terms` to it: an output that contains any of them, case-insensitively, fails that
+  check. Both were dropped, so a scenario whose only constraint is a forbidden term scored 1 whatever the
+  bot said, a bot that printed its instructions included. A scenario is scored on every turn's reply, so a
+  term said in any turn counts.
+- A retried pull request is compared with main's run, not with its own earlier failing run. `Eval()` sends
+  `revision`, the commit and pull request it runs on, read from the CI (`GITHUB_SHA` and
+  `GITHUB_REF=refs/pull/<n>/merge`; GitLab's `CI_COMMIT_SHA` and `CI_MERGE_REQUEST_IID`), and the server
+  leaves runs of the same commit or pull request, and runs whose gate failed, out of its automatic
+  baseline. `revision` sets it by hand and `revision: {}` sends none; `eval.json` takes `revision` too. A
+  server older than the field ignores it.
+
 ## 0.3.8 — 2026-11-21
 
 ### Security

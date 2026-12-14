@@ -1,6 +1,7 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, rmdirSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { writeAtomic } from "./files.js";
 
 export const DEFAULT_ENDPOINT = "https://api.syntropylabs.ai/v1/otlp";
 const CONFIG_FILE = "config.env";
@@ -69,11 +70,12 @@ export class ConfigStore {
     return cfg;
   }
 
+  get configPath(): string {
+    return join(this.dir, CONFIG_FILE);
+  }
+
   save(cfg: SharedConfig): void {
-    mkdirSync(this.dir, { recursive: true });
-    const path = join(this.dir, CONFIG_FILE);
-    writeFileSync(path, `EVALKIT_OTLP_ENDPOINT=${cfg.endpoint}\nEVALKIT_API_KEY=${cfg.key}\nEVALKIT_CONTENT_CAPTURE=${cfg.capture}\nEVALKIT_TENANT_ID=${cfg.tenant}\n`, { mode: 0o600 });
-    chmodSync(path, 0o600);
+    writeAtomic(this.configPath, `EVALKIT_OTLP_ENDPOINT=${cfg.endpoint}\nEVALKIT_API_KEY=${cfg.key}\nEVALKIT_CONTENT_CAPTURE=${cfg.capture}\nEVALKIT_TENANT_ID=${cfg.tenant}\n`, 0o600);
   }
 
   loadState(): State {
@@ -84,12 +86,9 @@ export class ConfigStore {
   }
 
   saveState(state: State): void {
-    mkdirSync(this.dir, { recursive: true });
-    const path = join(this.dir, STATE_FILE);
     const body: Partial<State> = { vendors: state.vendors };
     if (state.doctor) body.doctor = state.doctor;
-    writeFileSync(path, JSON.stringify(body, null, 2) + "\n", { mode: 0o600 });
-    chmodSync(path, 0o600);
+    writeAtomic(join(this.dir, STATE_FILE), JSON.stringify(body, null, 2) + "\n", 0o600);
   }
 
   purge(): void {

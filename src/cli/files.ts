@@ -1,5 +1,8 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { spawnSync } from "node:child_process";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
+
+const GIT_TIMEOUT_MS = 10_000;
 
 export class MalformedFile extends Error {}
 
@@ -33,8 +36,81 @@ export function writeAtomic(path: string, text: string, mode?: number): void {
   }
 }
 
-export function writeJson(path: string, data: JsonObject): void {
-  writeAtomic(path, JSON.stringify(data, null, 2) + "\n");
+export function writeJson(path: string, data: JsonObject, mode?: number): void {
+  writeAtomic(path, JSON.stringify(data, null, 2) + "\n", mode);
+}
+
+export function fileMode(path: string): number | undefined {
+  try {
+    return statSync(path).mode & 0o777;
+  } catch {
+    return undefined;
+  }
+}
+
+function git(cwd: string, ...args: string[]) {
+  return spawnSync("git", ["-C", cwd, ...args], {
+    encoding: "utf8",
+    timeout: GIT_TIMEOUT_MS,
+    env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
+  });
+}
+
+/** Resolves symlinks in the part of `path` that exists, so it compares with git's own top level. */
+function realPath(path: string): string {
+  let head = path;
+  const tail: string[] = [];
+  while (!existsSync(head) && dirname(head) !== head) {
+    tail.unshift(basename(head));
+    head = dirname(head);
+  }
+  return join(realpathSync(head), ...tail);
+}
+
+function ignorePattern(rel: string): string {
+  return "/" + rel.replace(/[*?[\\]/g, (ch) => `\\${ch}`);
+}
+
+/**
+ * Makes sure git leaves `path`, a file about to receive the subscription key, out of commits.
+ *
+ * Returns a note for the install output, or undefined when the file is not inside a git work
+ * tree. A file git does not ignore yet gets an entry in the repository's own `info/exclude`,
+ * which is never committed or pushed, so the guarantee does not depend on the team's
+ * `.gitignore`. Throws when git already tracks the file: no ignore rule keeps a tracked file out
+ * of the next commit, so the key must not go there.
+ */
+export function keepOutOfGit(path: string, dryRun: boolean): string | undefined {
+  let start = dirname(path);
+  while (!existsSync(start) && dirname(start) !== start) start = dirname(start);
+  const top = git(start, "rev-parse", "--show-toplevel");
+  if (top.error) {
+    const missing = (top.error as NodeJS.ErrnoException).code === "ENOENT";
+    return missing ? undefined : `could not ask git whether it ignores ${path}; make sure it stays out of commits`;
+  }
+  if (top.status !== 0 || !top.stdout.trim()) return undefined;
+  const root = realpathSync(top.stdout.trim());
+  const rel = relative(root, realPath(path)).split(sep).join("/");
+  if (!rel || rel.startsWith("../") || isAbsolute(rel)) return undefined;
+  if (git(root, "ls-files", "--error-unmatch", "--", `:(literal)${rel}`).status === 0) {
+    throw new Error(
+      `git tracks ${path}, so the subscription key would go into a commit; untrack it first (git rm --cached ${rel}) or install with --scope user`,
+    );
+  }
+  if (git(root, "check-ignore", "-q", "--", rel).status === 0) return "git already ignores it";
+  const where = git(root, "rev-parse", "--git-path", "info/exclude");
+  const found = where.status === 0 ? where.stdout.trim() : "";
+  if (!found) return `could not find the repository's info/exclude; add ${rel} to .gitignore yourself`;
+  const exclude = isAbsolute(found) ? found : join(root, found);
+  const insideRoot = relative(root, exclude);
+  const shown = insideRoot && !insideRoot.startsWith("..") ? insideRoot.split(sep).join("/") : exclude;
+  const pattern = ignorePattern(rel);
+  if (dryRun) return `would add ${pattern} to ${shown}, so git keeps it out of commits`;
+  mkdirSync(dirname(exclude), { recursive: true });
+  const existing = existsSync(exclude) ? readFileSync(exclude, "utf8") : "";
+  const lead = !existing || existing.endsWith("\n") ? "" : "\n";
+  appendFileSync(exclude, `${lead}# evalkit coding install: this file holds an EvalKit subscription key\n${pattern}\n`);
+  return `added ${pattern} to ${shown}, so git keeps it out of commits`;
 }
 
 export function setNested(data: JsonObject, keys: string[], value: unknown): void {

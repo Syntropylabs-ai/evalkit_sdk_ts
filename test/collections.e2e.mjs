@@ -1,5 +1,8 @@
 import assert from 'node:assert';
 
+// The create bodies below are compared whole; outside CI no revision is sent.
+for (const name of ['GITHUB_SHA', 'GITHUB_REF', 'CI_COMMIT_SHA', 'CI_MERGE_REQUEST_IID']) delete process.env[name];
+
 // Eval with evaluator collections, against a mock of the evaluation-run endpoints:
 // what is sent, what an older server does with it, and the row context both paths send.
 
