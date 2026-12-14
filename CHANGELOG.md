@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.9 — unreleased (set the date at publish)
+## 0.3.9 — 2026-12-14
 
 A coding agent installed for one project keeps the subscription key out of the repository, and every file
 that holds the key is readable by its owner only. A scenario's forbidden terms count in its score, and a
